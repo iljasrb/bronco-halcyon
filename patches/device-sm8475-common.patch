@@ -1,0 +1,44 @@
+diff --git a/BoardConfigCommon.mk b/BoardConfigCommon.mk
+index 7ea3c61..7f88528 100644
+--- a/BoardConfigCommon.mk
++++ b/BoardConfigCommon.mk
+@@ -101,6 +101,9 @@ BOARD_VENDOR_RAMDISK_KERNEL_MODULES_BLOCKLIST_FILE := $(BOARD_VENDOR_KERNEL_MODU
+ BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD := $(strip $(shell cat $(COMMON_PATH)/modules.load.recovery))
+ BOOT_KERNEL_MODULES := $(BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD)
+ 
++# Exports the double_tap/udfps sysfs nodes the LineageOS sensors sub-HAL polls.
++BOARD_USES_DOUBLE_TAP_CTRL := true
++
+ TARGET_KERNEL_EXT_MODULES := \
+     qcom/opensource/mmrm-driver \
+     qcom/opensource/audio-kernel \
+@@ -156,7 +159,7 @@ TARGET_KERNEL_EXT_MODULES += \
+ BOARD_USES_METADATA_PARTITION := true
+ 
+ # Partitions
+--include vendor/lineage/config/BoardConfigReservedSize.mk
++-include vendor/infinity/config/BoardConfigReservedSize.mk
+ BOARD_BOOTIMAGE_PARTITION_SIZE := 100663296
+ BOARD_DTBOIMG_PARTITION_SIZE := 25165824
+ BOARD_RECOVERYIMAGE_PARTITION_SIZE := 104857600
+diff --git a/sepolicy/vendor/genfs_contexts b/sepolicy/vendor/genfs_contexts
+new file mode 100644
+index 0000000..669e8af
+--- /dev/null
++++ b/sepolicy/vendor/genfs_contexts
+@@ -0,0 +1,5 @@
++# USB-C role switch (LineageOS issue #574): the qcom UCSI device exposes the typec class
++# attributes under the pmic_glink child, so they keep the generic sysfs label and the
++# vendor_hal_usb_qti rw_file_perms rule on sysfs_typec never matched. Label the typec subtree
++# so the USB HAL can write power_role/data_role.
++genfscon sysfs /devices/platform/soc/soc:qcom,pmic_glink/soc:qcom,pmic_glink:qcom,ucsi/typec u:object_r:sysfs_typec:s0
+diff --git a/vendor.prop b/vendor.prop
+index 7c2312d..a5baca8 100644
+--- a/vendor.prop
++++ b/vendor.prop
+@@ -320,3 +320,5 @@ wifi.aware.interface=wifi-aware0
+ 
+ # ZRAM
+ ro.vendor.zram.swapon=true
++
++vendor.display.disable_dynamic_fps=1

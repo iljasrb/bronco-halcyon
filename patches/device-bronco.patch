@@ -1,0 +1,211 @@
+diff --git a/AndroidProducts.mk b/AndroidProducts.mk
+index 2b513ea..6f7a317 100644
+--- a/AndroidProducts.mk
++++ b/AndroidProducts.mk
+@@ -15,4 +15,4 @@
+ #
+ 
+ PRODUCT_MAKEFILES := \
+-    $(LOCAL_DIR)/lineage_bronco.mk
++    $(LOCAL_DIR)/infinity_bronco.mk
+diff --git a/device.mk b/device.mk
+index d8f8195..18f9781 100644
+--- a/device.mk
++++ b/device.mk
+@@ -29,6 +29,11 @@ PRODUCT_AAPT_PREBUILT_DPI := xxxhdpi xxhdpi xhdpi hdpi
+ BOARD_SHIPPING_API_LEVEL := 31
+ PRODUCT_SHIPPING_API_LEVEL := 33
+ 
++# bronco's real KMI is android12-5.10, so libvintf reads the kernel as FCM
++# level 6 while the Android 17 matrix only has level 7+ entries. Skip the
++# build-time kernel check; the vendor/framework manifest check still runs.
++PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
++
+ # Inherit from motorola sm8475-common
+ $(call inherit-product, device/motorola/sm8475-common/sm8475.mk)
+ 
+diff --git a/lineage_bronco.mk b/infinity_bronco.mk
+similarity index 85%
+rename from lineage_bronco.mk
+rename to infinity_bronco.mk
+index db12749..1c2998e 100644
+--- a/lineage_bronco.mk
++++ b/infinity_bronco.mk
+@@ -22,10 +22,13 @@ $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base_telephony.mk)
+ # Inherit from bronco device
+ $(call inherit-product, device/motorola/bronco/device.mk)
+ 
++# Stock Motorola camera prebuilt (see motocamera/motocamera.mk)
++$(call inherit-product, device/motorola/bronco/motocamera/motocamera.mk)
++
+ # Inherit some common Lineage stuff.
+-$(call inherit-product, vendor/lineage/config/common_full_phone.mk)
++$(call inherit-product, vendor/infinity/config/common_full_phone.mk)
+ 
+-PRODUCT_NAME := lineage_bronco
++PRODUCT_NAME := infinity_bronco
+ PRODUCT_DEVICE := bronco
+ PRODUCT_MANUFACTURER := motorola
+ PRODUCT_BRAND := motorola
+diff --git a/product.prop b/product.prop
+index aafd899..150450f 100644
+--- a/product.prop
++++ b/product.prop
+@@ -6,3 +6,10 @@ ro.opa.device_model_id=motorola-bronco
+ 
+ # SKU specific properties
+ import /product/etc/hardware.sku.${ro.boot.hardware.sku}.prop
++
++# A/B OTA addon.d gate: vendor/infinity's backuptool_ab.sh refuses to back up or
++# restore addons unless this property is in /product/etc/build.prop (upstream
++# LineageOS checks ro.lineage.version here; the Infinity fork renamed it and
++# nothing sets it, which silently disabled addon.d backup -> sideloaded GApps
++# were dropped on every OTA).
++ro.infinity.aversion=17
+diff --git a/resource-overlay/device/Frameworks/res/values/config.xml b/resource-overlay/device/Frameworks/res/values/config.xml
+index 6f18a5d..85ec139 100644
+--- a/resource-overlay/device/Frameworks/res/values/config.xml
++++ b/resource-overlay/device/Frameworks/res/values/config.xml
+@@ -98,20 +98,20 @@
+          array. The brightness values must be non-negative and non-decreasing. This must be
+          overridden in platform specific overlays -->
+     <array name="config_autoBrightnessDisplayValuesNits">
+-        <item>3</item>
+-        <item>7</item>
+-        <item>10</item>
+-        <item>12</item>
+-        <item>24</item>
+-        <item>82</item>
+-        <item>96</item>
+-        <item>130</item>
+-        <item>192</item>
+-        <item>325</item>
+-        <item>500</item>
+-        <item>700</item>
+-        <item>800</item>
+-        <item>1000</item>
++        <item>1.5</item>
++        <item>3.6</item>
++        <item>5.1</item>
++        <item>6.2</item>
++        <item>12.3</item>
++        <item>42</item>
++        <item>49</item>
++        <item>67</item>
++        <item>99</item>
++        <item>167</item>
++        <item>257</item>
++        <item>360</item>
++        <item>411</item>
++        <item>514</item>
+     </array>
+ 
+     <!-- An array describing the screen's backlight values corresponding to the brightness
+@@ -140,23 +140,25 @@
+          should be measured with an all white image while the display is in the fully on state.
+          Note that this value should *not* reflect the maximum brightness value for any high
+          brightness modes but only the maximum brightness value obtainable in a sustainable manner.
++         bronco: scaled so the top is 514 nits, the panel's measured SDR peak (the generic
++         Lineage set claimed 1000, which the ThinkPhone only reaches in HBM).
+ 
+          This array should be equal in size to config_screenBrightnessBacklight -->
+     <array name="config_screenBrightnessNits">
+-        <item>3</item>
+-        <item>7</item>
+-        <item>10</item>
+-        <item>12</item>
+-        <item>24</item>
+-        <item>82</item>
+-        <item>96</item>
+-        <item>130</item>
+-        <item>192</item>
+-        <item>325</item>
+-        <item>500</item>
+-        <item>700</item>
+-        <item>800</item>
+-        <item>1000</item>
++        <item>1.5</item>
++        <item>3.6</item>
++        <item>5.1</item>
++        <item>6.2</item>
++        <item>12.3</item>
++        <item>42</item>
++        <item>49</item>
++        <item>67</item>
++        <item>99</item>
++        <item>167</item>
++        <item>257</item>
++        <item>360</item>
++        <item>411</item>
++        <item>514</item>
+     </array>
+ 
+     <!-- MMS user agent string, for example OemNameDeviceName
+@@ -172,7 +174,8 @@
+ 
+     <!-- If true, the doze component is not started until after the screen has been
+          turned off and the screen off animation has been performed. -->
+-    <bool name="config_dozeAfterScreenOffByDefault">true</bool>
++    <!-- Start doze before screen-off so the touch IC is still up to arm gestures. -->
++    <bool name="config_dozeAfterScreenOffByDefault">false</bool>
+ 
+     <!-- Type of the double tap sensor. Empty if double tap is not supported. -->
+     <string name="config_dozeDoubleTapSensorType" translatable="false">org.lineageos.sensor.double_tap</string>
+@@ -183,7 +186,7 @@
+     <!-- Control whether the always on display mode is available. This should only be enabled on
+          devices where the display has been tuned to be power efficient in DOZE and/or DOZE_SUSPEND
+          states. -->
+-    <bool name="config_dozeAlwaysOnDisplayAvailable">true</bool>
++    <bool name="config_dozeAlwaysOnDisplayAvailable">false</bool>
+ 
+     <!-- Control whether the always on display mode is enabled by default. This value will be used
+          during initialization when the setting is still null. -->
+@@ -284,14 +287,12 @@
+          the brightness value is negative, only the lux threshold is applied. -->
+     <!-- Low zone brightness thresholds in the range [0, 255] -->
+     <integer-array name="config_brightnessThresholdsOfPeakRefreshRate">
+-        <item>77</item>
+-        <item>62</item>
++        <item>255</item>
+     </integer-array>
+ 
+     <!-- Low zone lux thresholds -->
+     <integer-array name="config_ambientThresholdsOfPeakRefreshRate">
+-        <item>70</item>
+-        <item>-1</item>
++        <item>100000</item>
+     </integer-array>
+ 
+     <!-- List of biometric sensors on the device, in decreasing strength. Consumed by AuthService
+@@ -311,4 +312,6 @@
+ 
+     <!-- Whether to enable fp unlock when screen turns off on udfps devices -->
+     <bool name="config_screen_off_udfps_enabled">true</bool>
++    <integer name="config_defaultRefreshRateInZone">144</integer>
++    <bool name="config_useFixedDisplayRefreshRate">true</bool>
+ </resources>
+diff --git a/resource-overlay/device/SystemUI/res/values/dimens.xml b/resource-overlay/device/SystemUI/res/values/dimens.xml
+index 667c4ca..34a737b 100644
+--- a/resource-overlay/device/SystemUI/res/values/dimens.xml
++++ b/resource-overlay/device/SystemUI/res/values/dimens.xml
+@@ -4,8 +4,18 @@
+      SPDX-License-Identifier: Apache-2.0
+ -->
+ <resources>
+-    <!-- the padding on the start of the statusbar -->
+-    <dimen name="status_bar_padding_start">8dp</dimen>
++    <!-- Motorola/LineageOS ship 8dp. 25dp = 62px: 5dp tighter than the 30dp used through
++         18.10, which puts the clock (and the QS header, it derives from this) where the user
++         measured it as best. The end side stays at 6dp for the privacy dot. -->
++    <dimen name="status_bar_padding_start">25dp</dimen>
++
++    <!-- 5.6dp = 14px: the value the shipped bronco build measured best against the QS header. -->
++    <dimen name="status_bar_padding_top">5.6dp</dimen>
++
++    <!-- 6dp: enough that the privacy/appops dot clears the battery, small enough that the dot reads
++         as the next icon (dot gap ~6dp). Larger values (14dp) leave a visible hole. -->
++    <dimen name="ongoing_appops_dot_min_padding">14dp</dimen>
++    <dimen name="status_bar_padding_end">6dp</dimen>
+ 
+     <!-- Height of the status bar header bar when on Keyguard -->
+     <dimen name="status_bar_header_height_keyguard">@*android:dimen/status_bar_height</dimen>

@@ -1,0 +1,274 @@
+diff --git a/motorola/drivers/input/touchscreen/touchscreen_mmi/touchscreen_mmi_notif.c b/motorola/drivers/input/touchscreen/touchscreen_mmi/touchscreen_mmi_notif.c
+index 7ae1446..9dba87a 100644
+--- a/motorola/drivers/input/touchscreen/touchscreen_mmi/touchscreen_mmi_notif.c
++++ b/motorola/drivers/input/touchscreen/touchscreen_mmi/touchscreen_mmi_notif.c
+@@ -454,7 +454,9 @@ static void ts_mmi_worker_func(struct work_struct *w)
+ 				break;
+ 
+ 		case TS_MMI_SET_GESTURES:
+-			if (touch_cdev->touch_powered)
++			/* touch_powered stays set while the panel is off, so the re-arm
++			 * was skipped and gestures never got armed. Use panel state. */
++			if (IS_ACTIVE_MODE)
+ 				break;
+ 
+ 			ts_mmi_queued_power_on(touch_cdev);
+diff --git a/qcom/opensource/display-drivers/msm/dsi/dsi_panel.c b/qcom/opensource/display-drivers/msm/dsi/dsi_panel.c
+index 8e13281..5598860 100644
+--- a/qcom/opensource/display-drivers/msm/dsi/dsi_panel.c
++++ b/qcom/opensource/display-drivers/msm/dsi/dsi_panel.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/gpio.h>
+ #include <linux/of_gpio.h>
+@@ -1453,34 +1454,108 @@ void update_hbm_cmd_bronco(struct dsi_panel *panel,
+ }
+ 
+ static int dsi_panel_set_hbm(struct dsi_panel *panel,
+-                        struct msm_param_info *param_info)
++			struct msm_param_info *param_info)
+ {
+ 	int rc = 0;
+ 	u32 bl_lvl;
+ 	struct dsi_panel_lhbm_config *lhbm_config = &panel->lhbm_config;
++	/* Work on a copy: rewriting param_info->value leaks into callers that
++	 * reuse one struct across displays (sde_kms_set_panel_feature). */
++	struct msm_param_info local_info = *param_info;
++	pid_t tgid = task_tgid_nr(current);
++	pid_t saved_owner;
++	u32 saved_before, saved_saved;
+ 
+-	pr_info("Set HBM to (%d)\n", param_info->value);
+-	if(panel->delect_dc_onoff && param_info->value==0)
+-		mot_update_hbmoff(panel, param_info);
++	/*
++	 * bronco: the FOD HAL ends every scan with HBM_OFF, silently dropping an
++	 * outdoor HBM (HBM_ON_STATE) that LiveDisplay asked for -- the screen dims
++	 * right after a fingerprint unlock and stays dim until LiveDisplay happens
++	 * to re-assert. Remember the state that was active when the FOD pulse
++	 * started, plus the requesting pid, and when that same caller ends the
++	 * pulse with HBM_OFF, restore what was there. Matching on the pid (both
++	 * requests come from the FOD HAL's ioctl context) instead of a timeout also
++	 * covers scans that wait a long time for a finger. LiveDisplay's own off
++	 * requests come from another pid and are honoured as usual.
++	 *
++	 * hbm_fod_lock is held across bookkeeping, send and backlight so the
++	 * (owner, before, cached) triple is updated atomically, and it is the
++	 * outermost HBM lock (before panel_lock) everywhere, including
++	 * dsi_panel_disable(). The sleeps below are process-context/sleepable.
++	 */
++	mutex_lock(&panel->hbm_fod_lock);
++	saved_owner = panel->hbm_fod_owner_pid;
++	saved_before = panel->hbm_state_before_fod;
++	saved_saved = panel->hbm_state_saved;
++
++	if (local_info.value == HBM_FOD_ON_STATE) {
++		/* A scan may assert FOD HBM more than once; keep what the first
++		 * assert saw, or a second one would overwrite it with 2. A
++		 * different owner pid is a new pulse and recaptures. */
++		if (!panel->hbm_fod_owner_pid ||
++		    panel->hbm_fod_owner_pid != tgid)
++			panel->hbm_state_before_fod =
++				panel->param_cmds[PARAM_HBM_ID].value;
++		panel->hbm_fod_owner_pid = tgid;
++	} else if (local_info.value == HBM_OFF_STATE) {
++		bool owner_off = panel->hbm_fod_owner_pid &&
++				 panel->hbm_fod_owner_pid == tgid;
+ 
+-	if(panel->hbm_detect_fps && param_info->value != HBM_FOD_ON_STATE)
+-		update_hbm_cmd_bronco(panel, param_info);
++		/*
++		 * Unlocking straight from a dark screen: the panel is off when the
++		 * pulse starts (state 0), LiveDisplay then asserts outdoor HBM (1)
++		 * during the wake, and only afterwards the FOD HAL ends the pulse with
++		 * 0 -- which would drop it again. So the outdoor state may be either
++		 * the one remembered at pulse start or the one cached right now.
++		 */
++		if (owner_off &&
++		    (panel->hbm_state_before_fod == HBM_ON_STATE ||
++		     panel->param_cmds[PARAM_HBM_ID].value == HBM_ON_STATE)) {
++			local_info.value = HBM_ON_STATE;
++			DSI_INFO("bronco: FOD-off with outdoor HBM active, restoring HBM\n");
++		} else if (panel->hbm_fod_owner_pid) {
++			DSI_INFO("bronco: HBM off from pid %d, FOD owner %d, state before %u\n",
++				 tgid, panel->hbm_fod_owner_pid,
++				 panel->hbm_state_before_fod);
++		}
++		/* Only the pulse owner's off ends the pulse. Another caller's off
++		 * records the intent (so `before` cannot resurrect it) but keeps
++		 * the owner, so the pulse's own off can still honour an outdoor
++		 * state asserted during the pulse. An effective off also
++		 * supersedes any state saved across a display cycle. */
++		panel->hbm_state_before_fod = HBM_OFF_STATE;
++		if (owner_off)
++			panel->hbm_fod_owner_pid = 0;
++		if (local_info.value == HBM_OFF_STATE)
++			panel->hbm_state_saved = HBM_OFF_STATE;
++	}
++
++	pr_info("Set HBM to (%d)\n", local_info.value);
++	if(panel->delect_dc_onoff && local_info.value==0)
++		mot_update_hbmoff(panel, &local_info);
++
++	if(panel->hbm_detect_fps && local_info.value != HBM_FOD_ON_STATE)
++		update_hbm_cmd_bronco(panel, &local_info);
+ 
+-	if(param_info->value == HBM_FOD_ON_STATE) msleep(20);
++	if(local_info.value == HBM_FOD_ON_STATE) msleep(20);
+ 
+-	if(lhbm_config->enable && param_info->value != HBM_ON_STATE) {
++	if(lhbm_config->enable && local_info.value != HBM_ON_STATE) {
+ 		lhbm_config->dbv_level = panel->bl_lvl_during_hbm;
+-		dsi_panel_set_local_hbm_param(panel, param_info, lhbm_config);
++		dsi_panel_set_local_hbm_param(panel, &local_info, lhbm_config);
+ 	}
+ 
+-	if (panel->lhbm_config.lhbm_wait_for_fps_valid && param_info->value == HBM_FOD_ON_STATE)
++	if (panel->lhbm_config.lhbm_wait_for_fps_valid && local_info.value == HBM_FOD_ON_STATE)
+ 		dsi_panel_lhbm_waitfor_fps_valid(panel);
+ 
+-	rc = dsi_panel_send_param_cmd(panel, param_info);
++	rc = dsi_panel_send_param_cmd(panel, &local_info);
+ 	if (rc < 0) {
+ 		DSI_ERR("%s: failed to send param cmds. ret=%d\n", __func__, rc);
++		/* Send failed, so the cached HW state did not move: roll the
++		 * bookkeeping back with it instead of committing a fiction. */
++		panel->hbm_fod_owner_pid = saved_owner;
++		panel->hbm_state_before_fod = saved_before;
++		panel->hbm_state_saved = saved_saved;
+ 	} else {
+-		bl_lvl = HBM_BRIGHTNESS(param_info->value);
++		bl_lvl = HBM_BRIGHTNESS(local_info.value);
+ 		mutex_lock(&panel->panel_lock);
+ 		rc = dsi_panel_set_backlight(panel, bl_lvl);
+ 		mutex_unlock(&panel->panel_lock);
+@@ -1488,6 +1563,7 @@ static int dsi_panel_set_hbm(struct dsi_panel *panel,
+ 			DSI_ERR("unable to set backlight\n");
+ 	}
+ 
++	mutex_unlock(&panel->hbm_fod_lock);
+ 	return rc;
+ };
+ 
+@@ -1561,7 +1637,7 @@ int dsi_panel_set_param(struct dsi_panel *panel,
+ 
+ 	switch (param_info->param_idx) {
+ 		case PARAM_HBM_ID :
+-			dsi_panel_set_hbm(panel, param_info);
++			rc = dsi_panel_set_hbm(panel, param_info);
+ 			break;
+ 		case PARAM_CABC_ID :
+ 			dsi_panel_set_cabc(panel, param_info);
+@@ -5250,6 +5326,7 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
+ 	drm_panel_add(&panel->drm_panel);
+ 
+ 	mutex_init(&panel->panel_lock);
++	mutex_init(&panel->hbm_fod_lock);
+ 
+ 	return panel;
+ error:
+@@ -6604,6 +6681,22 @@ error:
+ 		panel->curDCModeParaInfo.value = panel->dc_state;
+ 		dsi_panel_send_param_cmd(panel, &panel->curDCModeParaInfo);
+ 	}
++
++	/*
++	 * bronco: HBM is not part of the panel's on-sequence, and the cached parameter state was
++	 * cleared on display off (see dsi_panel_disable). Re-apply it here, otherwise the panel
++	 * comes up at the normal backlight while userspace still believes HBM is enabled.
++	 */
++	if (!rc && panel->hbm_state_saved != HBM_OFF_STATE) {
++		struct msm_param_info hbm_info = {
++			.param_idx = PARAM_HBM_ID,
++			.value = panel->hbm_state_saved,
++		};
++
++		DSI_INFO("-: re-applying HBM state %d\n", hbm_info.value);
++		if (!dsi_panel_set_hbm(panel, &hbm_info))
++			panel->hbm_state_saved = HBM_OFF_STATE;
++	}
+ 	return rc;
+ }
+ 
+@@ -6678,6 +6771,9 @@ int dsi_panel_disable(struct dsi_panel *panel)
+ 	}
+ 
+ 	DSI_INFO("(%s)+\n", panel->name);
++	/* bronco: hbm_fod_lock is outermost (before panel_lock) everywhere;
++	 * dsi_panel_set_hbm() holds it across its send, which takes panel_lock. */
++	mutex_lock(&panel->hbm_fod_lock);
+ 	mutex_lock(&panel->panel_lock);
+ 
+ 	/* Avoid sending panel off commands when ESD recovery is underway */
+@@ -6707,9 +6803,50 @@ int dsi_panel_disable(struct dsi_panel *panel)
+ 	panel->panel_initialized = false;
+ 	panel->power_mode = SDE_MODE_DPMS_OFF;
+ 
++	/*
++	 * bronco: the panel's on-sequence does not restore HBM, but the cached parameter
++	 * state survives the off/on cycle. While it still says "HBM on", every backlight
++	 * update is dropped (dsi_panel_set_hbm_backlight), so after a sleep/wake with HBM
++	 * engaged the panel comes up black / stuck at the last level. Clear the cached
++	 * state here so the next enable starts from a normal backlight; userspace (LiveDisplay
++	 * outdoor mode or the sysfs node) re-enables HBM when it still wants it.
++	 *
++	 * Runs under hbm_fod_lock + panel_lock (in that order, as everywhere).
++	 * A FOD pulse in flight has overwritten the cached state with its own
++	 * value, so look through it: if outdoor HBM was active when the pulse
++	 * started, that is what has to survive the display cycle. The pulse
++	 * itself does not survive it. Only outdoor HBM (HBM_ON_STATE) is meant
++	 * to survive: HBM_FOD_ON_STATE is transient and owned by the FOD HAL --
++	 * saving it re-applied the fingerprint-area illumination on the next
++	 * display on, which showed up as a lit patch on an otherwise black
++	 * screen until the next display cycle. Drop it instead of restoring it.
++	 * Owner/before/saved are cleared unconditionally: gating them on the
++	 * cached value left a stale owner behind whenever the pulse's send had
++	 * not landed, which then resurrected HBM the user had turned off.
++	 */
++	{
++		u32 hbm = HBM_OFF_STATE;
++
++		if (panel->param_cmds)
++			hbm = panel->param_cmds[PARAM_HBM_ID].value;
++		if (hbm == HBM_FOD_ON_STATE &&
++		    panel->hbm_state_before_fod == HBM_ON_STATE)
++			hbm = HBM_ON_STATE;
++		panel->hbm_state_saved = (hbm == HBM_ON_STATE) ?
++					 HBM_ON_STATE : HBM_OFF_STATE;
++		panel->hbm_fod_owner_pid = 0;
++		panel->hbm_state_before_fod = HBM_OFF_STATE;
++		if (panel->param_cmds &&
++		    panel->param_cmds[PARAM_HBM_ID].value != HBM_OFF_STATE) {
++			DSI_INFO("[%s] clearing cached HBM state on display off\n", panel->name);
++			panel->param_cmds[PARAM_HBM_ID].value = HBM_OFF_STATE;
++		}
++	}
++
+ 	PANEL_NOTIFY(PANEL_EVENT_DISPLAY_OFF);
+ 
+ 	mutex_unlock(&panel->panel_lock);
++	mutex_unlock(&panel->hbm_fod_lock);
+ 	return rc;
+ }
+ 
+diff --git a/qcom/opensource/display-drivers/msm/dsi/dsi_panel.h b/qcom/opensource/display-drivers/msm/dsi/dsi_panel.h
+index 37554b7..c0b0477 100644
+--- a/qcom/opensource/display-drivers/msm/dsi/dsi_panel.h
++++ b/qcom/opensource/display-drivers/msm/dsi/dsi_panel.h
+@@ -445,6 +445,12 @@ struct dsi_panel {
+ 
+ 	enum panel_hbm_type hbm_type;
+ 	u32  bl_lvl_during_hbm;
++	/* bronco: HBM state that was active when the display turned off, re-applied on enable */
++	u32  hbm_state_saved;
++	/* bronco: HBM state and caller pid of the FOD pulse, so its HBM_OFF can restore it */
++	u32  hbm_state_before_fod;
++	pid_t hbm_fod_owner_pid;
++	struct mutex hbm_fod_lock;
+ 
+ 	struct panel_param *param_cmds;
+ 
