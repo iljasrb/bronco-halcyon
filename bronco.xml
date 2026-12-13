@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  bronco (Motorola ThinkPhone, sm8475/waipio) on Halcyon 17.0 "CallaLily".
+
+  Halcyon's own manifest already provides the pieces the Lineage device trees
+  expect:
+    hardware/qcom-caf/{common,wlan,thermal,bootctrl,sm8450/*}  (lineage-24.0-caf-sm8450)
+    hardware/lineage/{interfaces,compat}                      (lineage-24.0)
+    device/lineage/sepolicy
+    vendor/qcom/opensource/{usb,power,vibrator,interfaces,dataservices,
+                            commonsys/display,commonsys-intf/display,audio-hal/st-hal-ar-legacy}
+  so only the device stack, the blobs and lineage-sdk (org.lineageos.platform,
+  required by the LineageSdk* static RROs in the device tree) are added here.
+
+  Usage (from the tree root, after `repo init -u https://github.com/halcyonproject/manifest -b 17.0`):
+    cp -r <this dir>/local_manifests .repo/
+    (then run scripts/sync.sh, which does the repo sync)
+-->
+<manifest>
+  <!-- Halcyon's manifest has no generic github remote; the device stack lives in
+       LineageOS and TheMuppets, so declare one here. -->
+  <remote name="github" fetch="https://github.com" />
+
+  <!-- bronco device stack: Lineage 24.0 == Android 17 -->
+  <project name="LineageOS/android_device_motorola_bronco"
+           path="device/motorola/bronco"
+           remote="github" revision="lineage-24.0" />
+  <project name="LineageOS/android_device_motorola_sm8475-common"
+           path="device/motorola/sm8475-common"
+           remote="github" revision="lineage-24.0" />
+
+  <project name="LineageOS/android_kernel_motorola_sm8475"
+           path="kernel/motorola/sm8475"
+           remote="github" revision="lineage-24.0" />
+  <project name="LineageOS/android_kernel_motorola_sm8475-modules"
+           path="kernel/motorola/sm8475-modules"
+           remote="github" revision="lineage-24.0" />
+  <project name="LineageOS/android_kernel_motorola_sm8475-devicetrees"
+           path="kernel/motorola/sm8475-devicetrees"
+           remote="github" revision="lineage-24.0" />
+
+  <project name="LineageOS/android_hardware_motorola"
+           path="hardware/motorola"
+           remote="github" revision="lineage-24.0" />
+
+  <!-- proprietary blobs -->
+  <project name="TheMuppets/proprietary_vendor_motorola_bronco"
+           path="vendor/motorola/bronco"
+           remote="github" revision="lineage-24.0" />
+  <project name="TheMuppets/proprietary_vendor_motorola_sm8475-common"
+           path="vendor/motorola/sm8475-common"
+           remote="github" revision="lineage-24.0" />
+
+  <!-- org.lineageos.platform: target of the LineageSdkDevice/LineageSdkCommon
+       static RROs in the device tree, and the client library the
+       vendor.lineage.* HALs are consumed through -->
+  <project name="LineageOS/android_lineage-sdk"
+           path="lineage-sdk"
+           remote="github" revision="lineage-24.0" />
+</manifest>
